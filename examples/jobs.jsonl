@@ -1,0 +1,2 @@
+{"id": "water", "params": {"model": "claude-haiku-5-5", "max_tokens": 1024, "messages": [{"role": "user", "content": "Is water wet? Answer yes or no."}]}}
+{"id": "sky", "params": {"model": "claude-haiku-5-5", "max_tokens": 1024, "messages": [{"role": "user", "content": "Name the color of a clear daytime sky in one word."}]}}

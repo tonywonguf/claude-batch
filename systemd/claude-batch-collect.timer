@@ -1,0 +1,9 @@
+[Unit]
+Description=Collect the results of open claude-batch runs every 10 minutes
+
+[Timer]
+OnStartupSec=5min
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target

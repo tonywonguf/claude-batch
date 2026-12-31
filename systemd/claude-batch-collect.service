@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect the results of open claude-batch runs
+OnFailure=claude-batch-alarm.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/claude-batch collect --all
+Nice=10
+MemoryMax=1G
+TimeoutStartSec=30min

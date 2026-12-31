@@ -1,0 +1,24 @@
+[project]
+name = "claude-batch"
+version = "0.1.0"
+description = "Batch job runner for the Claude Message Batches API with a spend guard"
+requires-python = ">=3.13"
+dependencies = ["anthropic==2.23.0", "httpx2>=2,<3"]
+
+[project.scripts]
+claude-batch = "claude_batch.cli:main"
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mutmut]
+source_paths = ["src/claude_batch"]
+pytest_add_cli_args_test_selection = ["tests/", "--ignore=tests/test_e2e.py"]
+also_copy = ["src", "tests"]

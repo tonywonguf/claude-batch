@@ -1,0 +1,7 @@
+[Unit]
+Description=Tell the user, one time each day at most, that the collection does not operate
+
+[Service]
+Type=oneshot
+StateDirectory=claude-batch
+ExecStart=/bin/sh -c 'test -n "$(find %S/claude-batch/alarm -mtime -1 2>/dev/null)" || { notify-send -u critical "claude-batch cannot collect results" "journalctl --user -u claude-batch-collect. If Python changed, run scripts/install.sh again."; touch %S/claude-batch/alarm; }'
