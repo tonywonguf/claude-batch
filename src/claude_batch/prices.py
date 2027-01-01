@@ -36,6 +36,8 @@ def parse_usd(text) -> int:
         raise RunnerError(f"{text!r} is not an amount in USD") from None
     if value < 0:
         raise RunnerError(f"{text!r} is less than 0")
+    if value * USD >= 2**63:  # the largest integer of SQLite
+        raise RunnerError(f"{text!r} is too large")
     return int(value * USD)
 
 

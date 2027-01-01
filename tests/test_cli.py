@@ -196,6 +196,12 @@ def test_a_command_with_a_missing_part_stops(cli):
     assert "one of the arguments run --all is required" in cli("collect", code=2)
 
 
+@pytest.mark.parametrize("cap, reason", [("", "not an amount"), ("99999999", "too large")])
+def test_a_run_cap_without_a_usable_value_stops(cli, fake, cap, reason):
+    assert reason in cli("submit", "jobs.jsonl", "--out", "o", "--run-cap", cap, code=2)
+    assert fake.headers == []
+
+
 def test_collect_all_shows_open_runs_only(cli):
     first = run_id(cli("submit", "jobs.jsonl", "--out", "out.jsonl"))
     text = cli("collect", "--all")

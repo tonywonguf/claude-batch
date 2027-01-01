@@ -108,7 +108,8 @@ class App:
         except (OSError, UnicodeDecodeError) as e:
             raise RunnerError(f"cannot read {args.jobs}: {e}") from None
         jobs = job_files.parse(text)
-        run_cap = prices.parse_usd(args.run_cap or self.config["run_cap_usd"])
+        given = args.run_cap
+        run_cap = prices.parse_usd(self.config["run_cap_usd"] if given is None else given)
         if args.dry_run:
             return self.dry_run(jobs, run_cap)
         if not args.out:
