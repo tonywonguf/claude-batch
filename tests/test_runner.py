@@ -135,6 +135,13 @@ def test_abandon_lost_closes_a_run_whose_results_are_gone(bench, fake, state):
     assert sum(float(g["cost_usd"]) for g in bench.read()) >= held / USD
 
 
+def test_abandon_lost_keeps_the_results_that_are_ready(bench):
+    run = bench.submit()
+    bench.runner.abandon(run, lost=True)
+    assert bench.runner.collect(run)
+    assert {g["status"] for g in bench.read()} == {"succeeded"}
+
+
 def test_collect_names_the_step_for_a_batch_that_was_not_sent(bench, fake):
     lose_answer(fake, keep=False, status=429)
     run = bench.submit()
@@ -532,6 +539,7 @@ def test_abandon_lost_counts_each_batch_one_time(bench, fake, monkeypatch):
     monkeypatch.setattr("claude_batch.jobs.MAX_REQUESTS", 1)
     run = bench.submit()
     held = [b["reserved"] for b in bench.ledger.batches(run)]
+    fake.batches.clear()
     bench.runner.abandon(run, lost=True)
     assert [b["cost"] for b in bench.ledger.batches(run)] == held
 

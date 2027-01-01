@@ -6,7 +6,7 @@ import json
 import os
 import secrets
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import jobs as job_files
@@ -218,9 +218,13 @@ class Runner:
                 )
 
     def _give_up(self, run_id):
-        """Close batches without a request. The server can have done the work, so it all counts."""
+        """Close the batches that give no results. The server can have done the work, so it all
+        counts."""
         error = {"type": "results_lost", "message": "the run was abandoned without its results"}
         for batch in self.ledger.batches(run_id):
+            if batch["state"] == "submitted":
+                with suppress(RunnerError):
+                    self._collect_batch(run_id, batch)
             results = {
                 row["idx"]: ({"status": "errored", "error": error}, row["reserved"])
                 for row in self.ledger.jobs(run_id, batch["seq"])

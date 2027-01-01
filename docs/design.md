@@ -15,7 +15,7 @@ The API has no idempotency key for a batch, and a batch has no name. The runner 
 
 A slow request can arrive late. The runner decides that the server does not have a batch only when two searches, 5 minutes apart, find nothing. The `Date` header of the server measures the 5 minutes.
 
-If the results are gone from the server, no step can end the run. `abandon --lost` closes it, and its reservation becomes its cost.
+If the results are gone from the server, no step can end the run. `abandon --lost` collects each batch that has an id and gives its results at once. It closes the rest, and the reservation becomes the cost. Use it only when the results are gone: answers that the server still has are then lost for the run.
 
 ## Money
 
