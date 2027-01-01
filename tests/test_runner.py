@@ -413,7 +413,31 @@ def test_reads_are_tried_again_two_times_at_most(fake, monkeypatch):
     assert api.client.max_retries == 2
 
 
-def test_create_errors(fake):
+def test_the_count_waits_when_the_rate_limit_stops_it(fake, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    fake.count_faults = [429] * 4
+    assert Api(KEY, fake.url).count([{"model": "m", "messages": []}]) == [100]
+
+
+def test_ctrl_c_stops_the_counts_that_wait(fake, monkeypatch):
+    def stop(future):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("concurrent.futures.Future.result", stop)
+    with pytest.raises(KeyboardInterrupt):
+        Api(KEY, fake.url).count([{"model": "m", "messages": []}] * 200)
+    assert fake.counts < 100
+
+
+def test_a_count_problem_names_the_job(fake):
+    fake.count_faults = [400]
+    jobs = [{"model": "m", "messages": []}]
+    with pytest.raises(RunnerError, match="the token count did not succeed for job 1 of 1: HTTP 400"):
+        Api(KEY, fake.url).count(jobs)
+
+
+def test_create_errors(fake, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
     api = Api(KEY, fake.url)
     lose_answer(fake, keep=False, status=400)
     with pytest.raises(NotAccepted, match="HTTP 400"):

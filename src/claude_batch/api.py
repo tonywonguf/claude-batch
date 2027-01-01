@@ -12,6 +12,8 @@ from .errors import RunnerError
 API_URL = "https://api.anthropic.com"
 # An upload of a large batch is slow. After this time the runner looks for the batch instead.
 CREATE_TIMEOUT = 600
+# A file with many jobs can pass the rate limit of the count endpoint.
+COUNT_RETRIES = 5
 
 
 class NotAccepted(RunnerError):
@@ -59,17 +61,23 @@ class Api:
 
     def count(self, params_list) -> list[int]:
         """Count the input tokens of each job. The endpoint is free."""
+        client = self.client.with_options(max_retries=COUNT_RETRIES)
+        counts = []
 
         def one(params):
-            return self.client.messages.count_tokens(**params).input_tokens
+            return client.messages.count_tokens(**params).input_tokens
 
         with ThreadPoolExecutor(8) as pool:
             futures = [pool.submit(one, p) for p in params_list]
             try:
-                return [f.result() for f in futures]
+                for f in futures:
+                    counts.append(f.result())
             except anthropic.AnthropicError as e:
+                where = f"job {len(counts) + 1} of {len(futures)}"
+                raise RunnerError(f"the token count did not succeed for {where}: {_text(e)}") from None
+            finally:
                 pool.shutdown(cancel_futures=True)
-                raise RunnerError(f"the token count did not succeed: {_text(e)}") from None
+        return counts
 
     def create(self, requests) -> str:
         """Send one batch one time. A second try could make a second batch, so retries are off."""
