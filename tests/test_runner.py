@@ -78,7 +78,7 @@ def test_submit_and_collect(bench, fake):
     assert got[0]["run"] == run and got[0]["message"]["usage"]["output_tokens"] == 10
     assert bench.ledger.committed() == 3 * (100 * 50_000 + 10 * 250_000)
     assert bench.ledger.run(run)["exported"]
-    assert not [p for p in bench.dir.iterdir() if p.name.startswith(".out")]
+    assert not [p for p in bench.dir.iterdir() if p.name.startswith(".claude-batch")]
 
 
 def test_request_has_the_params_and_a_custom_id_of_the_run(bench, fake):
@@ -116,7 +116,7 @@ def test_the_export_does_not_replace_a_file(bench):
     with pytest.raises(RunnerError, match=f"exists. Use: claude-batch collect {run} --out"):
         bench.runner.collect(run)
     assert bench.out.read_text() == "mine"
-    assert not [p for p in bench.dir.iterdir() if p.name.startswith(".out")]
+    assert not [p for p in bench.dir.iterdir() if p.name.startswith(".claude-batch")]
     assert bench.runner.collect(run, str(bench.dir / "other"))
 
 
@@ -142,6 +142,15 @@ def test_collect_names_the_step_for_a_batch_that_was_not_sent(bench, fake):
         bench.runner.collect(run)
 
 
+def test_the_export_accepts_its_own_finished_file(bench):
+    """A process that stops after the link leaves the file without the mark in the ledger."""
+    run = bench.submit()
+    assert bench.runner.collect(run)
+    bench.ledger.db.execute("UPDATE runs SET exported = NULL")
+    assert bench.runner.collect(run)
+    assert bench.ledger.run(run)["exported"]
+
+
 def test_collect_reads_the_run_after_the_lock(bench, monkeypatch):
     run = bench.submit()
     lock = bench.runner._alone
@@ -155,6 +164,13 @@ def test_collect_reads_the_run_after_the_lock(bench, monkeypatch):
     monkeypatch.setattr(bench.runner, "_alone", slow_lock)
     assert bench.runner.collect(run)
     assert not bench.out.exists()
+
+
+def test_a_long_name_of_the_output_file(bench):
+    bench.out = bench.dir / ("x" * 255)
+    run = bench.submit()
+    assert bench.runner.collect(run)
+    assert len(bench.read()) == 3
 
 
 def test_abandon_lost_also_releases_what_was_not_sent(bench, fake):
@@ -355,7 +371,7 @@ def test_an_export_problem_leaves_no_file_and_can_be_done_again(bench, monkeypat
         m.setattr("os.link", lambda a, b: (_ for _ in ()).throw(OSError("full")))
         with pytest.raises(OSError, match="full"):
             bench.runner.collect(run)
-    assert not [p for p in bench.dir.iterdir() if "out.jsonl" in p.name]
+    assert not [p for p in bench.dir.iterdir() if p.name.startswith((".claude-batch", "out"))]
     assert bench.ledger.run(run)["exported"] is None
     assert bench.runner.collect(run)
 
@@ -566,5 +582,5 @@ def test_the_export_makes_its_file_in_the_folder_of_the_output(bench, fake, monk
     fake.answer = lambda r: message("é")
     run = bench.submit(rows("a"))
     bench.runner.collect(run)
-    assert seen == {"dir": bench.dir, "prefix": ".out.jsonl."}
+    assert seen == {"dir": bench.dir, "prefix": ".claude-batch."}
     assert '"text": "é"' in bench.out.read_text(encoding="utf-8")

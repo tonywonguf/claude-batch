@@ -8,7 +8,7 @@ import pytest
 
 from claude_batch import cli as cli_module
 from conftest import KEY, rows
-from fake_api import api_error
+from fake_api import api_error, message
 
 
 @pytest.fixture
@@ -214,6 +214,13 @@ def test_collect_all_skips_a_run_that_another_process_holds(cli):
         fcntl.flock(f, fcntl.LOCK_EX)
         assert cli("collect", "--all") == ""
     assert "3 succeeded" in cli("collect", "--all")
+
+
+def test_half_of_a_surrogate_pair_in_an_answer_does_not_stop_the_export(cli, fake):
+    fake.answer = lambda r: message("cut \ud83d")
+    cli("submit", "jobs.jsonl", "--out", "out.jsonl")
+    cli("collect", "--all")
+    assert results(cli)[0]["text"] == "cut \ud83d"
 
 
 @pytest.mark.parametrize("cap, reason", [("", "not an amount"), ("99999999", "too large")])

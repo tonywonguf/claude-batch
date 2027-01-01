@@ -1,6 +1,7 @@
 """The steps of a run: submit, resume, collect, abandon."""
 
 import fcntl
+import filecmp
 import json
 import os
 import secrets
@@ -231,9 +232,10 @@ class Runner:
         """Write the output file in the order of the input. A reader never sees half a file,
         and a file that exists stays."""
         ids = {b["seq"]: b["batch_id"] for b in self.ledger.batches(run_id)}
-        fd, temporary = tempfile.mkstemp(dir=out.parent, prefix=f".{out.name}.")
+        fd, temporary = tempfile.mkstemp(dir=out.parent, prefix=".claude-batch.")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            # For half of a surrogate pair, this writes the JSON escape.
+            with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as f:
                 for row in self.ledger.jobs(run_id):
                     line = {
                         "id": row["job_id"],
@@ -247,9 +249,11 @@ class Runner:
                 os.fsync(f.fileno())
             os.link(temporary, out)  # Unlike a rename, this never replaces a file.
         except FileExistsError:
-            raise RunnerError(
-                f"{out} exists. Use: claude-batch collect {run_id} --out OTHER_FILE"
-            ) from None
+            # The same content: an earlier export stopped before the mark in the ledger.
+            if not filecmp.cmp(temporary, out, shallow=False):
+                raise RunnerError(
+                    f"{out} exists. Use: claude-batch collect {run_id} --out OTHER_FILE"
+                ) from None
         finally:
             os.unlink(temporary)
         self.ledger.exported(run_id, str(out))
