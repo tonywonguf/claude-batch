@@ -202,6 +202,13 @@ def test_a_run_cap_without_a_usable_value_stops(cli, fake, cap, reason):
     assert fake.headers == []
 
 
+def test_a_damaged_ledger_is_a_message(cli):
+    state = cli.home / ".local/state/claude-batch"
+    state.mkdir(parents=True)
+    (state / "ledger.db").write_text("x" * 5000)
+    assert "ledger: file is not a database" in cli("status", code=2)
+
+
 def test_collect_all_shows_open_runs_only(cli):
     first = run_id(cli("submit", "jobs.jsonl", "--out", "out.jsonl"))
     text = cli("collect", "--all")

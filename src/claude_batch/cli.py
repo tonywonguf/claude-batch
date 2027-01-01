@@ -3,6 +3,7 @@
 import argparse
 import os
 import re
+import sqlite3
 import sys
 import tomllib
 from collections import Counter
@@ -226,6 +227,9 @@ def main(argv=None) -> int:
         return getattr(App(Path.home()), args.command)(args)
     except (RunnerError, OSError) as e:
         print(f"claude-batch: {e}", file=sys.stderr)
+        return 2
+    except sqlite3.Error as e:
+        print(f"claude-batch: ledger: {e}", file=sys.stderr)
         return 2
 
 
