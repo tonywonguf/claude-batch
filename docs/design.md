@@ -11,7 +11,7 @@ The API has no idempotency key for a batch, and a batch has no name. The runner 
 5. If the server refuses the batch (a 4xx status, but not 408 or 409), the state becomes `not_sent`.
 6. For each other end, the batch can exist. The state is `unknown`, or `sending` after a crash.
 
-`resume` and `collect` then look for the batch in the batch list of the server, from the newest one back to the id of step 2. No clock is necessary for this search. Each `custom_id` holds the run id, so a result proves the owner. The API shows the ids only after the end of a batch. Until then the runner waits and sends nothing.
+`resume` and `collect` then look for the batch in the batch list of the server, from the newest one back to the id of step 2. No clock is necessary for this search. Each `custom_id` holds the run id, so a result proves the owner. If the search finds nothing and the server does not know the batch of step 2, the key can belong to a different workspace, and the runner sends nothing. This check is not possible when the workspace had no batch before the send. The API shows the ids only after the end of a batch. Until then the runner waits and sends nothing.
 
 A slow request can arrive late. The runner decides that the server does not have a batch only when two searches, 5 minutes apart, find nothing. The `Date` header of the server measures the 5 minutes.
 

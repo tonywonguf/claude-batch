@@ -127,7 +127,7 @@ class Runner:
         first = self.ledger.jobs(run_id, seq)[0]["idx"]
         mine = range(first, first + size)
         known = self.ledger.batch_ids()
-        waiting = []
+        waiting, closed = [], []
         for found in self.api.batches_after(batch["newest_before"]):
             total = sum(
                 getattr(found.request_counts, k)
@@ -139,7 +139,14 @@ class Runner:
                 # The API shows the ids of the jobs only after the end of the batch.
                 waiting.append(found.id)
                 continue
-            custom_id = next(self.api.results(found.id), ("", None))[0]
+            try:
+                custom_id = next(self.api.results(found.id), ("", None))[0]
+            except RunnerError as e:
+                closed.append(
+                    f"{found.id} can be this batch, but: {e}. "
+                    "Only if its results are gone for ever, use: abandon --lost"
+                )
+                continue
             if self._index(run_id, custom_id) in mine:
                 self.ledger.sent(run_id, seq, found.id)
                 return
@@ -149,8 +156,13 @@ class Runner:
             )
             return
         # A slow request can still arrive, so one search that finds nothing is not proof.
-        # Only the clock of the server measures the wait.
+        # Only the clock of the server measures the wait, from one search to the next.
         now = self.api.server_time
+        if batch["newest_before"]:
+            self.api.check_workspace(batch["newest_before"])
+        if closed:
+            self.ledger.unknown(run_id, seq, "; ".join(closed))
+            return
         if now is not None and now - self.ledger.probed(run_id, seq, now) >= self.grace:
             self.ledger.not_sent(run_id, seq, "the server does not have this batch")
         else:

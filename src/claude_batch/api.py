@@ -115,11 +115,23 @@ class Api:
             found = []
             for batch in self.client.messages.batches.list(limit=100):
                 if batch.id == batch_id:
-                    break
+                    return found
                 found.append(batch)
             return found
 
         return self._read(read)
+
+    def check_workspace(self, batch_id: str):
+        """A key sees the batches of one workspace only. Stop if it does not see this batch."""
+        try:
+            self.client.messages.batches.retrieve(batch_id)
+        except anthropic.AnthropicError as e:
+            if getattr(e, "status_code", None) != 404:
+                raise RunnerError(_text(e)) from None
+            raise RunnerError(
+                f"batch {batch_id} is not in the list of the server. The key belongs to a "
+                "different workspace, or the batch was deleted (then use: abandon --lost)"
+            ) from None
 
     @staticmethod
     def _read(call):

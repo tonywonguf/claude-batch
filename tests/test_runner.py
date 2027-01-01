@@ -308,6 +308,74 @@ def test_the_search_stops_at_the_newest_batch_before_the_send(bench, fake):
     assert [b.id for b in api.batches_after("")] == [new, old]
 
 
+def test_a_key_of_a_different_workspace_cannot_cause_a_second_send(bench, fake):
+    fake.add([{"custom_id": "old-0", "params": {}}])
+    lose_answer(fake, keep=True)
+    run = bench.submit()
+    fake.on_create = None
+    first, fake.batches = fake.batches, {}
+    bench.runner.grace = 0
+    for _ in range(2):
+        with pytest.raises(RunnerError, match="msgbatch_1 is not in .* different workspace"):
+            bench.runner.resume(run)
+    assert bench.states(run) == ["unknown"] and fake.creates == 1
+    fake.batches = first
+    bench.runner.resume(run)
+    assert bench.states(run) == ["submitted"] and fake.creates == 1
+
+
+def test_the_search_finds_the_batch_when_the_older_one_was_deleted(bench, fake):
+    old = fake.add([{"custom_id": "old-0", "params": {}}])
+    lose_answer(fake, keep=True)
+    run = bench.submit()
+    fake.on_create = None
+    del fake.batches[old]
+    bench.runner.resume(run)
+    assert bench.states(run) == ["submitted"] and fake.creates == 1
+
+
+def test_an_old_batch_of_a_different_workspace_does_not_hide_the_wrong_key(
+    bench, fake, monkeypatch
+):
+    fake.add([{"custom_id": "old-0", "params": {}}])
+    lose_answer(fake, keep=True)
+    run = bench.submit()
+    foreign = [{"custom_id": f"x-{i}", "params": {}} for i in range(3)]
+    fake.batches = {"msgbatch_9": fake.batches["msgbatch_2"] | {"requests": foreign}}
+
+    def results(batch_id):
+        raise RunnerError("no results")
+
+    monkeypatch.setattr(bench.runner.api, "results", results)
+    with pytest.raises(RunnerError, match="msgbatch_1 is not in .* different workspace"):
+        bench.runner.resume(run)
+    assert bench.states(run) == ["unknown"] and fake.creates == 1
+
+
+def test_a_different_batch_without_results_does_not_stop_the_search(bench, fake, monkeypatch):
+    lose_answer(fake, keep=True)
+    run = bench.submit()
+    gone = fake.add([{"custom_id": f"x-{i}", "params": {}} for i in range(3)])
+    real = bench.runner.api.results
+
+    def results(batch_id):
+        if batch_id == gone:
+            raise RunnerError("no results")
+        return real(batch_id)
+
+    monkeypatch.setattr(bench.runner.api, "results", results)
+    bench.runner.grace = 0
+    bench.runner.resume(run)
+    assert bench.ledger.batch(run, 0)["batch_id"] == "msgbatch_1"
+    bench.ledger.db.execute("UPDATE batches SET state = 'unknown', batch_id = NULL")
+    del fake.batches["msgbatch_1"]
+    bench.runner.resume(run)
+    assert bench.states(run) == ["unknown"] and fake.creates == 1
+    assert f"{gone} can be this batch" in bench.ledger.batch(run, 0)["note"]
+    note = bench.ledger.batch(run, 0)["note"]
+    assert "Only if its results are gone for ever, use: abandon --lost" in note
+
+
 def test_the_search_finds_the_correct_part_of_a_run(bench, fake, monkeypatch):
     monkeypatch.setattr("claude_batch.jobs.MAX_REQUESTS", 1)
     run = bench.submit(rows("a", "b"))
