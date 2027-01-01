@@ -22,8 +22,8 @@ If the results are gone from the server, no step can end the run. `abandon --los
 - Amounts are integers of 10^-12 USD. SQLite adds them without a rounding error.
 - The worst case is the counted input plus 5 percent and 64 tokens, `max_tokens` of output, the price of the 1 hour cache if the job uses a cache, and the 10 percent surcharge of US inference.
 - An open batch holds its reservation in each month. A closed batch counts in the month of its send and in the month of its end. The guard can thus count too much, but not too little.
-- The clock of this computer selects the month. If it differs from the server by more than 5 minutes, the runner sends nothing.
-- Haiku 5.5 costs 5 times more for a prompt of more than 100,000 tokens. The worst case uses the higher price from about 91,000 tokens.
+- The clock of this computer selects the month. If it differs from the server by more than 5 minutes, the runner sends nothing. A smaller difference can put a batch into the wrong month, when a month starts.
+- Haiku 5.5 costs 5 times more for a prompt of more than 100,000 tokens. The worst case uses the higher price from about 86,500 counted tokens.
 - The runner refuses server tools, `inference_geo`, images and documents, because it cannot give their worst case.
 
 ## Two runs at the same time
