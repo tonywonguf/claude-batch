@@ -17,7 +17,7 @@ Design notes: [docs/design.md](docs/design.md).
 
 ## Quick start
 
-Needs Python 3.13 and [uv](https://docs.astral.sh/uv/). A dry run needs no key and sends nothing.
+Needs Python 3.13+ and [uv](https://docs.astral.sh/uv/). A dry run needs no key and sends nothing.
 
 ```sh
 uv sync --locked

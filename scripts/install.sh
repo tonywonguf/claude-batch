@@ -17,8 +17,10 @@ APP=$APPS/$(git rev-parse --short origin/main)
 mkdir -p "$APP" "$UNITS" "$(dirname "$BIN")"
 git archive origin/main | tar -C "$APP" -x
 # The lock file holds the hash of each package, and uv refuses a different file.
-# The system Python, because a cleanup can remove a Python that uv manages.
-uv sync -q --python /usr/bin/python3 --project "$APP" --locked --no-dev --no-editable --compile-bytecode
+# The system Python if it is new enough, because a cleanup can remove a Python that uv manages.
+PYTHON=/usr/bin/python3
+"$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 13))' || PYTHON=3.13
+uv sync -q --python "$PYTHON" --project "$APP" --locked --no-dev --no-editable --compile-bytecode
 ln -sfn "$APP/.venv/bin/claude-batch" "$BIN"
 cp "$APP"/systemd/claude-batch-* "$UNITS/"
 systemctl --user daemon-reload
