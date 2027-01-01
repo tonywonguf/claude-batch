@@ -313,6 +313,44 @@ def test_a_new_configuration_keeps_what_was_sent_in_the_period(tmp_path, clock):
     book.close()
 
 
+def test_a_new_configuration_keeps_what_ended_in_the_period(tmp_path, clock):
+    """An earlier version made this ledger, so it has no column for the time of the end."""
+    clock.now = at(2026, 12, 20)
+    book = Ledger(tmp_path / "l.db", clock=clock)
+    book.db.execute("ALTER TABLE batches DROP COLUMN settled")
+    book.close()
+    book = Ledger(tmp_path / "l.db", clock=clock)
+    reserve(book, "r", 50)
+    book.start_send("r", 0, "")
+    book.sent("r", 0, "b")
+    clock.now = at(2027, 1, 3)
+    book.settle("r", 0, {0: ({}, 50)})
+    book.close()
+    book = Ledger(tmp_path / "l.db", billing_day=2, clock=clock)
+    assert book.committed() == 50
+    clock.now = at(2027, 2, 2)
+    assert book.committed() == 0
+
+
+def test_two_programs_can_add_the_column_to_an_old_ledger(tmp_path, clock, monkeypatch):
+    path = tmp_path / "l.db"
+    book = Ledger(path, clock=clock)
+    book.db.execute("ALTER TABLE batches DROP COLUMN settled")
+    book.close()
+    look = Ledger._has_settled
+
+    def second_program_is_faster(self):
+        answer = look(self)
+        monkeypatch.setattr(Ledger, "_has_settled", look)
+        Ledger(path, clock=clock).close()
+        return answer
+
+    monkeypatch.setattr(Ledger, "_has_settled", second_program_is_faster)
+    book = Ledger(path, clock=clock)
+    assert book.committed() == 0
+    book.close()
+
+
 def test_the_label_of_the_ledger_uses_the_time_of_the_day(tmp_path, clock):
     clock.now = at(2026, 12, 15, 10, 0)
     book = credit_book(tmp_path, clock)

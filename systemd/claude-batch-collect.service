@@ -6,5 +6,5 @@ OnFailure=claude-batch-alarm.service
 Type=oneshot
 ExecStart=%h/.local/bin/claude-batch collect --all
 Nice=10
-MemoryMax=1G
+MemoryMax=2G
 TimeoutStartSec=30min

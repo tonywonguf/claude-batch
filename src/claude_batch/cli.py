@@ -3,6 +3,7 @@
 import argparse
 import os
 import re
+import sqlite3
 import sys
 import tomllib
 from collections import Counter
@@ -12,7 +13,7 @@ from pathlib import Path
 from . import jobs as job_files
 from . import key as key_file
 from . import prices
-from .errors import RunnerError
+from .errors import Busy, RunnerError
 
 DEFAULTS = {
     "monthly_cap_usd": "200",
@@ -108,7 +109,8 @@ class App:
         except (OSError, UnicodeDecodeError) as e:
             raise RunnerError(f"cannot read {args.jobs}: {e}") from None
         jobs = job_files.parse(text)
-        run_cap = prices.parse_usd(args.run_cap or self.config["run_cap_usd"])
+        given = args.run_cap
+        run_cap = prices.parse_usd(self.config["run_cap_usd"] if given is None else given)
         if args.dry_run:
             return self.dry_run(jobs, run_cap)
         if not args.out:
@@ -191,6 +193,8 @@ class App:
             try:
                 if runner.collect(run["id"]):
                     self.print_result(ledger, run["id"])
+            except Busy:
+                continue
             except (RunnerError, OSError) as e:
                 print(f"claude-batch: run {run['id']}: {e}", file=sys.stderr)
                 code = 1
@@ -225,6 +229,9 @@ def main(argv=None) -> int:
         return getattr(App(Path.home()), args.command)(args)
     except (RunnerError, OSError) as e:
         print(f"claude-batch: {e}", file=sys.stderr)
+        return 2
+    except sqlite3.Error as e:
+        print(f"claude-batch: ledger: {e}", file=sys.stderr)
         return 2
 
 

@@ -51,7 +51,7 @@ class Job:
 
 
 def dumps(value) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
 def _has_key(value, key):
@@ -84,7 +84,7 @@ def _problem(row):
     extra = sorted(set(params) - ALLOWED)
     if extra:
         return f"these params are not supported: {', '.join(extra)}"
-    if params.get("model") not in prices.TABLE["models"]:
+    if params.get("model") not in prices.known_models():
         return f"no price for model {params.get('model')!r}. Known: {', '.join(prices.known_models())}"
     limit = params.get("max_tokens")
     if type(limit) is not int or limit < 1:
@@ -111,9 +111,12 @@ def parse(text: str) -> list[Job]:
         try:
             row = json.loads(line, parse_constant=_refuse_constant)
             dumps(row).encode()  # refuses half of a surrogate pair
+            _has_key(row, "")  # a row with too many levels must stop here, not in the run
+            problem = _problem(row)
         except ValueError as e:
             raise RunnerError(f"line {number}: not valid JSON: {e}") from None
-        problem = _problem(row)
+        except RecursionError:
+            raise RunnerError(f"line {number}: too many levels") from None
         if problem is None and row["id"] in seen:
             problem = f"the id {row['id']!r} occurs two times"
         if problem:

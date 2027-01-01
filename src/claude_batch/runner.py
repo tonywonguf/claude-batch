@@ -1,17 +1,18 @@
 """The steps of a run: submit, resume, collect, abandon."""
 
 import fcntl
+import filecmp
 import json
 import os
 import secrets
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import jobs as job_files
 from . import prices
 from .api import NotAccepted, Unclear
-from .errors import RunnerError
+from .errors import Busy, RunnerError
 from .ledger import CLOSED
 
 # The guard uses the clock of this computer to find the month. More seconds of difference from
@@ -53,7 +54,7 @@ class Runner:
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise RunnerError(f"another process works on run {run_id}") from None
+                raise Busy(f"another process works on run {run_id}") from None
             yield
 
     def submit(self, jobs, out, run_cap, monthly_cap, announce=lambda run_id: None):
@@ -126,7 +127,7 @@ class Runner:
         first = self.ledger.jobs(run_id, seq)[0]["idx"]
         mine = range(first, first + size)
         known = self.ledger.batch_ids()
-        waiting = []
+        waiting, closed = [], []
         for found in self.api.batches_after(batch["newest_before"]):
             total = sum(
                 getattr(found.request_counts, k)
@@ -138,7 +139,14 @@ class Runner:
                 # The API shows the ids of the jobs only after the end of the batch.
                 waiting.append(found.id)
                 continue
-            custom_id = next(self.api.results(found.id), ("", None))[0]
+            try:
+                custom_id = next(self.api.results(found.id), ("", None))[0]
+            except RunnerError as e:
+                closed.append(
+                    f"{found.id} can be this batch, but: {e}. "
+                    "Only if its results are gone for ever, use: abandon --lost"
+                )
+                continue
             if self._index(run_id, custom_id) in mine:
                 self.ledger.sent(run_id, seq, found.id)
                 return
@@ -148,8 +156,13 @@ class Runner:
             )
             return
         # A slow request can still arrive, so one search that finds nothing is not proof.
-        # Only the clock of the server measures the wait.
+        # Only the clock of the server measures the wait, from one search to the next.
         now = self.api.server_time
+        if batch["newest_before"]:
+            self.api.check_workspace(batch["newest_before"])
+        if closed:
+            self.ledger.unknown(run_id, seq, "; ".join(closed))
+            return
         if now is not None and now - self.ledger.probed(run_id, seq, now) >= self.grace:
             self.ledger.not_sent(run_id, seq, "the server does not have this batch")
         else:
@@ -166,13 +179,19 @@ class Runner:
     def collect(self, run_id, out=None) -> bool:
         """Get the results that are ready. Return True when the output file is complete.
         `out` writes the file to a different path, also when the run has a file already."""
-        run = self.ledger.run(run_id)
+        self.ledger.run(run_id)
         with self._alone(run_id):
+            run = self.ledger.run(run_id)
             self._recover(run_id)
             for batch in self.ledger.batches(run_id):
                 if batch["state"] == "submitted":
                     self._collect_batch(run_id, batch)
-            if any(b["state"] not in CLOSED for b in self.ledger.batches(run_id)):
+            states = {b["state"] for b in self.ledger.batches(run_id)}
+            if states & {"planned", "not_sent"}:
+                raise RunnerError(
+                    f"a batch of run {run_id} was not sent. Use: claude-batch resume {run_id}"
+                )
+            if states - set(CLOSED):
                 return False
             if out or not run["exported"]:
                 self._export(run_id, Path(out or run["out"]))
@@ -211,9 +230,13 @@ class Runner:
                 )
 
     def _give_up(self, run_id):
-        """Close batches without a request. The server can have done the work, so it all counts."""
+        """Close the batches that give no results. The server can have done the work, so it all
+        counts."""
         error = {"type": "results_lost", "message": "the run was abandoned without its results"}
         for batch in self.ledger.batches(run_id):
+            if batch["state"] == "submitted":
+                with suppress(RunnerError):
+                    self._collect_batch(run_id, batch)
             results = {
                 row["idx"]: ({"status": "errored", "error": error}, row["reserved"])
                 for row in self.ledger.jobs(run_id, batch["seq"])
@@ -225,9 +248,10 @@ class Runner:
         """Write the output file in the order of the input. A reader never sees half a file,
         and a file that exists stays."""
         ids = {b["seq"]: b["batch_id"] for b in self.ledger.batches(run_id)}
-        fd, temporary = tempfile.mkstemp(dir=out.parent, prefix=f".{out.name}.")
+        fd, temporary = tempfile.mkstemp(dir=out.parent, prefix=".claude-batch.")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            # For half of a surrogate pair, this writes the JSON escape.
+            with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as f:
                 for row in self.ledger.jobs(run_id):
                     line = {
                         "id": row["job_id"],
@@ -241,9 +265,11 @@ class Runner:
                 os.fsync(f.fileno())
             os.link(temporary, out)  # Unlike a rename, this never replaces a file.
         except FileExistsError:
-            raise RunnerError(
-                f"{out} exists. Use: claude-batch collect {run_id} --out OTHER_FILE"
-            ) from None
+            # The same content: an earlier export stopped before the mark in the ledger.
+            if not filecmp.cmp(temporary, out, shallow=False):
+                raise RunnerError(
+                    f"{out} exists. Use: claude-batch collect {run_id} --out OTHER_FILE"
+                ) from None
         finally:
             os.unlink(temporary)
         self.ledger.exported(run_id, str(out))
@@ -254,12 +280,12 @@ def read_result(raw, row):
     kind = raw["type"]
     if kind in ("canceled", "expired"):
         return {"status": kind}, 0
-    if kind == "errored":
-        error = raw["error"].get("error", raw["error"])
-        return {"status": "errored", "error": error}, 0
     try:
+        if kind == "errored":
+            error = raw["error"].get("error", raw["error"])
+            return {"status": "errored", "error": error}, 0
         return _read_message(raw["message"], row["model"])
-    except (KeyError, TypeError) as e:
+    except (KeyError, TypeError, AttributeError) as e:
         # The job can have a cost, so the reservation becomes the cost.
         error = {"type": "unknown_result", "message": f"cannot read the result: {e!r}"}
         return {"status": "errored", "error": error, "raw": raw}, row["reserved"]

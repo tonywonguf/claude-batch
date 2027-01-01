@@ -38,6 +38,7 @@ class FakeApi:
         self.headers = []
         self.creates = 0
         self.counts = 0
+        self.count_faults = []  # status codes of the next counts
         self.tokens = 100
         self.answer = lambda request: message()
         self.on_create = None  # function(handler) -> True when it handled the answer
@@ -69,6 +70,9 @@ class FakeApi:
                 if self.path == "/v1/messages/count_tokens":
                     with fake.lock:
                         fake.counts += 1
+                        fault = fake.count_faults.pop() if fake.count_faults else None
+                    if fault:
+                        return self.reply(fault, api_error())
                     return self.reply(200, {"input_tokens": fake.tokens})
                 if self.path == "/v1/messages/batches":
                     fake.creates += 1

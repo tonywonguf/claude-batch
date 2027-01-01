@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS batches (
     period TEXT NOT NULL,
     settled_period TEXT,
     note TEXT,
+    settled REAL,
     PRIMARY KEY (run, seq)
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -95,6 +96,13 @@ class Ledger:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        if not self._has_settled():
+            with self._write():
+                if not self._has_settled():
+                    self.db.execute("ALTER TABLE batches ADD COLUMN settled REAL")
+
+    def _has_settled(self):
+        return "settled" in [c["name"] for c in self.db.execute("PRAGMA table_info(batches)")]
 
     def close(self):
         self.db.close()
@@ -121,16 +129,18 @@ class Ledger:
 
         An open batch counts with its reservation, also when it is from an earlier period,
         because its cost can land in this period. A closed batch counts in the period of its
-        submit and in the period of its end. A batch that was sent after the start of this
-        period counts too, also when an older configuration gave it a different label.
+        submit and in the period of its end. A batch that was sent or ended after the start of
+        this period counts too, also when an older configuration gave it a different label.
+        For a batch that an earlier version closed, only the label of the end is known.
         """
         now = self.period()
+        start, end = self.period_start().timestamp(), self.clock()
         return self.db.execute(
             "SELECT COALESCE(SUM(CASE WHEN state IN ('collected', 'abandoned') THEN cost"
             " ELSE reserved END), 0) FROM batches"
             " WHERE state NOT IN ('collected', 'abandoned') OR period = ? OR settled_period = ?"
-            " OR sent BETWEEN ? AND ?",
-            (now, now, self.period_start().timestamp(), self.clock()),
+            " OR sent BETWEEN ? AND ? OR settled BETWEEN ? AND ?",
+            (now, now, start, end, start, end),
         ).fetchone()[0]
 
     def reserve(self, run_id, digest, out, batches, run_cap, monthly_cap):
@@ -143,9 +153,11 @@ class Ledger:
                 (digest, out),
             ).fetchone()
             if twin:
+                states = {b["state"] for b in self.batches(twin["id"])}
+                step = "collect" if states <= {"submitted", *CLOSED} else "resume"
                 raise RunnerError(
                     f"run {twin['id']} is open with the same jobs or the same output file. "
-                    f"Use: claude-batch resume {twin['id']}"
+                    f"Use: claude-batch {step} {twin['id']}"
                 )
             if total > run_cap:
                 raise RunnerError(
@@ -232,6 +244,7 @@ class Ledger:
                 sources,
                 "collected",
                 cost=total,
+                settled=self.clock(),
                 settled_period=self.period(),
             ):
                 return False

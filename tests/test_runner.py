@@ -78,7 +78,7 @@ def test_submit_and_collect(bench, fake):
     assert got[0]["run"] == run and got[0]["message"]["usage"]["output_tokens"] == 10
     assert bench.ledger.committed() == 3 * (100 * 50_000 + 10 * 250_000)
     assert bench.ledger.run(run)["exported"]
-    assert not [p for p in bench.dir.iterdir() if p.name.startswith(".out")]
+    assert not [p for p in bench.dir.iterdir() if p.name.startswith(".claude-batch")]
 
 
 def test_request_has_the_params_and_a_custom_id_of_the_run(bench, fake):
@@ -116,7 +116,7 @@ def test_the_export_does_not_replace_a_file(bench):
     with pytest.raises(RunnerError, match=f"exists. Use: claude-batch collect {run} --out"):
         bench.runner.collect(run)
     assert bench.out.read_text() == "mine"
-    assert not [p for p in bench.dir.iterdir() if p.name.startswith(".out")]
+    assert not [p for p in bench.dir.iterdir() if p.name.startswith(".claude-batch")]
     assert bench.runner.collect(run, str(bench.dir / "other"))
 
 
@@ -133,6 +133,51 @@ def test_abandon_lost_closes_a_run_whose_results_are_gone(bench, fake, state):
     assert bench.ledger.committed() == held
     assert {(g["status"], g["error"]["type"]) for g in bench.read()} == {("errored", "results_lost")}
     assert sum(float(g["cost_usd"]) for g in bench.read()) >= held / USD
+
+
+def test_abandon_lost_keeps_the_results_that_are_ready(bench):
+    run = bench.submit()
+    bench.runner.abandon(run, lost=True)
+    assert bench.runner.collect(run)
+    assert {g["status"] for g in bench.read()} == {"succeeded"}
+
+
+def test_collect_names_the_step_for_a_batch_that_was_not_sent(bench, fake):
+    lose_answer(fake, keep=False, status=429)
+    run = bench.submit()
+    with pytest.raises(RunnerError, match=f"not sent. Use: claude-batch resume {run}"):
+        bench.runner.collect(run)
+
+
+def test_the_export_accepts_its_own_finished_file(bench):
+    """A process that stops after the link leaves the file without the mark in the ledger."""
+    run = bench.submit()
+    assert bench.runner.collect(run)
+    bench.ledger.db.execute("UPDATE runs SET exported = NULL")
+    assert bench.runner.collect(run)
+    assert bench.ledger.run(run)["exported"]
+
+
+def test_collect_reads_the_run_after_the_lock(bench, monkeypatch):
+    run = bench.submit()
+    lock = bench.runner._alone
+
+    def slow_lock(run_id):
+        monkeypatch.setattr(bench.runner, "_alone", lock)
+        bench.runner.collect(run_id)
+        bench.out.unlink()
+        return lock(run_id)
+
+    monkeypatch.setattr(bench.runner, "_alone", slow_lock)
+    assert bench.runner.collect(run)
+    assert not bench.out.exists()
+
+
+def test_a_long_name_of_the_output_file(bench):
+    bench.out = bench.dir / ("x" * 255)
+    run = bench.submit()
+    assert bench.runner.collect(run)
+    assert len(bench.read()) == 3
 
 
 def test_abandon_lost_also_releases_what_was_not_sent(bench, fake):
@@ -263,6 +308,74 @@ def test_the_search_stops_at_the_newest_batch_before_the_send(bench, fake):
     assert [b.id for b in api.batches_after("")] == [new, old]
 
 
+def test_a_key_of_a_different_workspace_cannot_cause_a_second_send(bench, fake):
+    fake.add([{"custom_id": "old-0", "params": {}}])
+    lose_answer(fake, keep=True)
+    run = bench.submit()
+    fake.on_create = None
+    first, fake.batches = fake.batches, {}
+    bench.runner.grace = 0
+    for _ in range(2):
+        with pytest.raises(RunnerError, match="msgbatch_1 is not in .* different workspace"):
+            bench.runner.resume(run)
+    assert bench.states(run) == ["unknown"] and fake.creates == 1
+    fake.batches = first
+    bench.runner.resume(run)
+    assert bench.states(run) == ["submitted"] and fake.creates == 1
+
+
+def test_the_search_finds_the_batch_when_the_older_one_was_deleted(bench, fake):
+    old = fake.add([{"custom_id": "old-0", "params": {}}])
+    lose_answer(fake, keep=True)
+    run = bench.submit()
+    fake.on_create = None
+    del fake.batches[old]
+    bench.runner.resume(run)
+    assert bench.states(run) == ["submitted"] and fake.creates == 1
+
+
+def test_an_old_batch_of_a_different_workspace_does_not_hide_the_wrong_key(
+    bench, fake, monkeypatch
+):
+    fake.add([{"custom_id": "old-0", "params": {}}])
+    lose_answer(fake, keep=True)
+    run = bench.submit()
+    foreign = [{"custom_id": f"x-{i}", "params": {}} for i in range(3)]
+    fake.batches = {"msgbatch_9": fake.batches["msgbatch_2"] | {"requests": foreign}}
+
+    def results(batch_id):
+        raise RunnerError("no results")
+
+    monkeypatch.setattr(bench.runner.api, "results", results)
+    with pytest.raises(RunnerError, match="msgbatch_1 is not in .* different workspace"):
+        bench.runner.resume(run)
+    assert bench.states(run) == ["unknown"] and fake.creates == 1
+
+
+def test_a_different_batch_without_results_does_not_stop_the_search(bench, fake, monkeypatch):
+    lose_answer(fake, keep=True)
+    run = bench.submit()
+    gone = fake.add([{"custom_id": f"x-{i}", "params": {}} for i in range(3)])
+    real = bench.runner.api.results
+
+    def results(batch_id):
+        if batch_id == gone:
+            raise RunnerError("no results")
+        return real(batch_id)
+
+    monkeypatch.setattr(bench.runner.api, "results", results)
+    bench.runner.grace = 0
+    bench.runner.resume(run)
+    assert bench.ledger.batch(run, 0)["batch_id"] == "msgbatch_1"
+    bench.ledger.db.execute("UPDATE batches SET state = 'unknown', batch_id = NULL")
+    del fake.batches["msgbatch_1"]
+    bench.runner.resume(run)
+    assert bench.states(run) == ["unknown"] and fake.creates == 1
+    assert f"{gone} can be this batch" in bench.ledger.batch(run, 0)["note"]
+    note = bench.ledger.batch(run, 0)["note"]
+    assert "Only if its results are gone for ever, use: abandon --lost" in note
+
+
 def test_the_search_finds_the_correct_part_of_a_run(bench, fake, monkeypatch):
     monkeypatch.setattr("claude_batch.jobs.MAX_REQUESTS", 1)
     run = bench.submit(rows("a", "b"))
@@ -333,7 +446,7 @@ def test_an_export_problem_leaves_no_file_and_can_be_done_again(bench, monkeypat
         m.setattr("os.link", lambda a, b: (_ for _ in ()).throw(OSError("full")))
         with pytest.raises(OSError, match="full"):
             bench.runner.collect(run)
-    assert not [p for p in bench.dir.iterdir() if "out.jsonl" in p.name]
+    assert not [p for p in bench.dir.iterdir() if p.name.startswith((".claude-batch", "out"))]
     assert bench.ledger.run(run)["exported"] is None
     assert bench.runner.collect(run)
 
@@ -367,7 +480,10 @@ def test_text_joins_text_blocks_only():
     assert read_result(m, ROW)[0]["text"] == "ab"
 
 
-@pytest.mark.parametrize("raw", [{"type": "new"}, {"type": "succeeded", "message": {}}])
+@pytest.mark.parametrize(
+    "raw",
+    [{"type": "new"}, {"type": "succeeded", "message": {}}, {"type": "errored", "error": None}],
+)
 def test_a_result_that_cannot_be_read_costs_the_reservation(raw):
     got, cost = read_result(raw, ROW)
     assert (got["status"], got["raw"], cost) == ("errored", raw, 777)
@@ -413,7 +529,31 @@ def test_reads_are_tried_again_two_times_at_most(fake, monkeypatch):
     assert api.client.max_retries == 2
 
 
-def test_create_errors(fake):
+def test_the_count_waits_when_the_rate_limit_stops_it(fake, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    fake.count_faults = [429] * 4
+    assert Api(KEY, fake.url).count([{"model": "m", "messages": []}]) == [100]
+
+
+def test_ctrl_c_stops_the_counts_that_wait(fake, monkeypatch):
+    def stop(future):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("concurrent.futures.Future.result", stop)
+    with pytest.raises(KeyboardInterrupt):
+        Api(KEY, fake.url).count([{"model": "m", "messages": []}] * 200)
+    assert fake.counts < 100
+
+
+def test_a_count_problem_names_the_job(fake):
+    fake.count_faults = [400]
+    jobs = [{"model": "m", "messages": []}]
+    with pytest.raises(RunnerError, match="the token count did not succeed for job 1 of 1: HTTP 400"):
+        Api(KEY, fake.url).count(jobs)
+
+
+def test_create_errors(fake, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
     api = Api(KEY, fake.url)
     lose_answer(fake, keep=False, status=400)
     with pytest.raises(NotAccepted, match="HTTP 400"):
@@ -467,6 +607,7 @@ def test_abandon_lost_counts_each_batch_one_time(bench, fake, monkeypatch):
     monkeypatch.setattr("claude_batch.jobs.MAX_REQUESTS", 1)
     run = bench.submit()
     held = [b["reserved"] for b in bench.ledger.batches(run)]
+    fake.batches.clear()
     bench.runner.abandon(run, lost=True)
     assert [b["cost"] for b in bench.ledger.batches(run)] == held
 
@@ -517,5 +658,5 @@ def test_the_export_makes_its_file_in_the_folder_of_the_output(bench, fake, monk
     fake.answer = lambda r: message("é")
     run = bench.submit(rows("a"))
     bench.runner.collect(run)
-    assert seen == {"dir": bench.dir, "prefix": ".out.jsonl."}
+    assert seen == {"dir": bench.dir, "prefix": ".claude-batch."}
     assert '"text": "é"' in bench.out.read_text(encoding="utf-8")

@@ -1,5 +1,6 @@
 """The command line in this process, so that these tests are fast."""
 
+import fcntl
 import json
 import os
 
@@ -7,7 +8,7 @@ import pytest
 
 from claude_batch import cli as cli_module
 from conftest import KEY, rows
-from fake_api import api_error
+from fake_api import api_error, message
 
 
 @pytest.fixture
@@ -194,6 +195,45 @@ def test_collect_out_and_abandon_lost(cli, fake):
 def test_a_command_with_a_missing_part_stops(cli):
     assert "required: command" in cli(code=2)
     assert "one of the arguments run --all is required" in cli("collect", code=2)
+
+
+def test_after_abandon_the_message_names_the_command_that_helps(cli, fake):
+    fake.on_create = lambda h, b: h.reply(402, api_error("billing_error", "no credit")) or True
+    run = run_id(cli("submit", "jobs.jsonl", "--out", "out.jsonl", code=1))
+    assert f"claude-batch resume {run}" in cli("submit", "jobs.jsonl", "--out", "b", code=2)
+    cli("abandon", run)
+    fake.on_create = None
+    assert f"claude-batch collect {run}" in cli("submit", "jobs.jsonl", "--out", "b", code=2)
+    cli("collect", run)
+    cli("submit", "jobs.jsonl", "--out", "b")
+
+
+def test_collect_all_skips_a_run_that_another_process_holds(cli):
+    run = run_id(cli("submit", "jobs.jsonl", "--out", "out.jsonl"))
+    with open(cli.home / ".local/state/claude-batch/locks" / run, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        assert cli("collect", "--all") == ""
+    assert "3 succeeded" in cli("collect", "--all")
+
+
+def test_half_of_a_surrogate_pair_in_an_answer_does_not_stop_the_export(cli, fake):
+    fake.answer = lambda r: message("cut \ud83d")
+    cli("submit", "jobs.jsonl", "--out", "out.jsonl")
+    cli("collect", "--all")
+    assert results(cli)[0]["text"] == "cut \ud83d"
+
+
+@pytest.mark.parametrize("cap, reason", [("", "not an amount"), ("99999999", "too large")])
+def test_a_run_cap_without_a_usable_value_stops(cli, fake, cap, reason):
+    assert reason in cli("submit", "jobs.jsonl", "--out", "o", "--run-cap", cap, code=2)
+    assert fake.headers == []
+
+
+def test_a_damaged_ledger_is_a_message(cli):
+    state = cli.home / ".local/state/claude-batch"
+    state.mkdir(parents=True)
+    (state / "ledger.db").write_text("x" * 5000)
+    assert "ledger: file is not a database" in cli("status", code=2)
 
 
 def test_collect_all_shows_open_runs_only(cli):
