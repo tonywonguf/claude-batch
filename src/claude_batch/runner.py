@@ -11,7 +11,7 @@ from pathlib import Path
 from . import jobs as job_files
 from . import prices
 from .api import NotAccepted, Unclear
-from .errors import RunnerError
+from .errors import Busy, RunnerError
 from .ledger import CLOSED
 
 # The guard uses the clock of this computer to find the month. More seconds of difference from
@@ -53,7 +53,7 @@ class Runner:
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise RunnerError(f"another process works on run {run_id}") from None
+                raise Busy(f"another process works on run {run_id}") from None
             yield
 
     def submit(self, jobs, out, run_cap, monthly_cap, announce=lambda run_id: None):
@@ -166,13 +166,19 @@ class Runner:
     def collect(self, run_id, out=None) -> bool:
         """Get the results that are ready. Return True when the output file is complete.
         `out` writes the file to a different path, also when the run has a file already."""
-        run = self.ledger.run(run_id)
+        self.ledger.run(run_id)
         with self._alone(run_id):
+            run = self.ledger.run(run_id)
             self._recover(run_id)
             for batch in self.ledger.batches(run_id):
                 if batch["state"] == "submitted":
                     self._collect_batch(run_id, batch)
-            if any(b["state"] not in CLOSED for b in self.ledger.batches(run_id)):
+            states = {b["state"] for b in self.ledger.batches(run_id)}
+            if states & {"planned", "not_sent"}:
+                raise RunnerError(
+                    f"a batch of run {run_id} was not sent. Use: claude-batch resume {run_id}"
+                )
+            if states - set(CLOSED):
                 return False
             if out or not run["exported"]:
                 self._export(run_id, Path(out or run["out"]))
@@ -254,12 +260,12 @@ def read_result(raw, row):
     kind = raw["type"]
     if kind in ("canceled", "expired"):
         return {"status": kind}, 0
-    if kind == "errored":
-        error = raw["error"].get("error", raw["error"])
-        return {"status": "errored", "error": error}, 0
     try:
+        if kind == "errored":
+            error = raw["error"].get("error", raw["error"])
+            return {"status": "errored", "error": error}, 0
         return _read_message(raw["message"], row["model"])
-    except (KeyError, TypeError) as e:
+    except (KeyError, TypeError, AttributeError) as e:
         # The job can have a cost, so the reservation becomes the cost.
         error = {"type": "unknown_result", "message": f"cannot read the result: {e!r}"}
         return {"status": "errored", "error": error, "raw": raw}, row["reserved"]

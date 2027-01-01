@@ -1,5 +1,6 @@
 """The command line in this process, so that these tests are fast."""
 
+import fcntl
 import json
 import os
 
@@ -194,6 +195,25 @@ def test_collect_out_and_abandon_lost(cli, fake):
 def test_a_command_with_a_missing_part_stops(cli):
     assert "required: command" in cli(code=2)
     assert "one of the arguments run --all is required" in cli("collect", code=2)
+
+
+def test_after_abandon_the_message_names_the_command_that_helps(cli, fake):
+    fake.on_create = lambda h, b: h.reply(402, api_error("billing_error", "no credit")) or True
+    run = run_id(cli("submit", "jobs.jsonl", "--out", "out.jsonl", code=1))
+    assert f"claude-batch resume {run}" in cli("submit", "jobs.jsonl", "--out", "b", code=2)
+    cli("abandon", run)
+    fake.on_create = None
+    assert f"claude-batch collect {run}" in cli("submit", "jobs.jsonl", "--out", "b", code=2)
+    cli("collect", run)
+    cli("submit", "jobs.jsonl", "--out", "b")
+
+
+def test_collect_all_skips_a_run_that_another_process_holds(cli):
+    run = run_id(cli("submit", "jobs.jsonl", "--out", "out.jsonl"))
+    with open(cli.home / ".local/state/claude-batch/locks" / run, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        assert cli("collect", "--all") == ""
+    assert "3 succeeded" in cli("collect", "--all")
 
 
 @pytest.mark.parametrize("cap, reason", [("", "not an amount"), ("99999999", "too large")])

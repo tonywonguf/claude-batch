@@ -13,7 +13,7 @@ from pathlib import Path
 from . import jobs as job_files
 from . import key as key_file
 from . import prices
-from .errors import RunnerError
+from .errors import Busy, RunnerError
 
 DEFAULTS = {
     "monthly_cap_usd": "200",
@@ -193,6 +193,8 @@ class App:
             try:
                 if runner.collect(run["id"]):
                     self.print_result(ledger, run["id"])
+            except Busy:
+                continue
             except (RunnerError, OSError) as e:
                 print(f"claude-batch: run {run['id']}: {e}", file=sys.stderr)
                 code = 1

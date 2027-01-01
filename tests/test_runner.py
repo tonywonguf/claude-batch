@@ -135,6 +135,28 @@ def test_abandon_lost_closes_a_run_whose_results_are_gone(bench, fake, state):
     assert sum(float(g["cost_usd"]) for g in bench.read()) >= held / USD
 
 
+def test_collect_names_the_step_for_a_batch_that_was_not_sent(bench, fake):
+    lose_answer(fake, keep=False, status=429)
+    run = bench.submit()
+    with pytest.raises(RunnerError, match=f"not sent. Use: claude-batch resume {run}"):
+        bench.runner.collect(run)
+
+
+def test_collect_reads_the_run_after_the_lock(bench, monkeypatch):
+    run = bench.submit()
+    lock = bench.runner._alone
+
+    def slow_lock(run_id):
+        monkeypatch.setattr(bench.runner, "_alone", lock)
+        bench.runner.collect(run_id)
+        bench.out.unlink()
+        return lock(run_id)
+
+    monkeypatch.setattr(bench.runner, "_alone", slow_lock)
+    assert bench.runner.collect(run)
+    assert not bench.out.exists()
+
+
 def test_abandon_lost_also_releases_what_was_not_sent(bench, fake):
     lose_answer(fake, keep=False, status=402)
     run = bench.submit()
@@ -367,7 +389,10 @@ def test_text_joins_text_blocks_only():
     assert read_result(m, ROW)[0]["text"] == "ab"
 
 
-@pytest.mark.parametrize("raw", [{"type": "new"}, {"type": "succeeded", "message": {}}])
+@pytest.mark.parametrize(
+    "raw",
+    [{"type": "new"}, {"type": "succeeded", "message": {}}, {"type": "errored", "error": None}],
+)
 def test_a_result_that_cannot_be_read_costs_the_reservation(raw):
     got, cost = read_result(raw, ROW)
     assert (got["status"], got["raw"], cost) == ("errored", raw, 777)

@@ -153,9 +153,11 @@ class Ledger:
                 (digest, out),
             ).fetchone()
             if twin:
+                states = {b["state"] for b in self.batches(twin["id"])}
+                step = "collect" if states <= {"submitted", *CLOSED} else "resume"
                 raise RunnerError(
                     f"run {twin['id']} is open with the same jobs or the same output file. "
-                    f"Use: claude-batch resume {twin['id']}"
+                    f"Use: claude-batch {step} {twin['id']}"
                 )
             if total > run_cap:
                 raise RunnerError(
